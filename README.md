@@ -77,6 +77,17 @@ fetch('https://api.example.com/data', {
 
 ## 📦 快速开始
 
+### macOS 下载与首次打开
+
+用「苹果菜单 → 关于本机」查看芯片。Apple Silicon 选择标为 `*-macOS-aarch64.dmg` 的资产，Intel Mac 选择标为 `*-macOS-x86_64.dmg` 的资产。[GitHub Releases](https://github.com/DingYou/json2excel-gui/releases)
+
+1. 打开 DMG，将应用拖进「应用程序」并尝试打开。
+2. 如果 macOS 提示无法验证开发者，先确认安装包来自本仓库的 GitHub Releases，再打开「系统设置 → 隐私与安全性」，找到这个应用并选择「仍要打开」，按提示确认。
+
+采用新发布流程的 DMG 会在上传前验证应用的完整 ad hoc 签名和目标架构。ad hoc 签名无需加入 Apple Developer Program，应用未经 Apple 公证。
+
+GitHub Release `v1.0.1` 的 Apple Silicon DMG 内应用只有 linker 生成的 ad hoc 签名，缺少完整的 bundle 资源签名。请使用较新的发布包，或按下方步骤从源码构建本机应用。
+
 ### 环境依赖
 
 - [Rust](https://www.rust-lang.org/tools/install)
@@ -102,7 +113,7 @@ fetch('https://api.example.com/data', {
 
 ### macOS：Cargo 本机源码构建（无需 Node/npm）及手动安装
 
-**已知发布包问题**：已确认 GitHub Release `v1.0.1` 的 Apple Silicon DMG 内应用只有 linker 生成的 ad hoc 签名，缺少完整 bundle 资源签名，`codesign --verify --deep --strict` 会失败。DMG 下载完整或构建成功，并不代表应用签名有效。下面是已在 Apple Silicon Mac 上验证的本机源码自用流程，不修改公开 DMG 或项目签名配置。
+以下本机源码构建及手动安装流程已在 Apple Silicon Mac 上验证。
 
 先准备 Rust/Cargo、Xcode Command Line Tools 和 **Cargo 版** Tauri CLI v2（实测 2.10.0）。缺少时请自行完成对应准备步骤；脚本只检测并提示，不自动安装工具或 SDK：
 
@@ -166,7 +177,7 @@ printf 'Installed: %s\n' "$DEST"
 
 最终位置是 `/Applications/json2excel-gui.app`，旧应用备份位置会打印出来。上述流程不会自动启动应用，也不会移除 quarantine、关闭 Gatekeeper、修改系统安全设置或使用管理员绕过；遇到错误应停止检查。
 
-**签名范围**：完整 ad hoc 签名可以校验本机产物是否完整，但没有受信任的 Developer ID 身份，也不等于 Apple 公证。公开分发的 macOS 安装包应使用 Developer ID Application 证书签名，并完成 Apple notarization 和票据装订；不能把此本机自用产物当作已签名公证的公开发行包。参见 [Tauri macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)。
+完整 ad hoc 签名可以校验应用完整性。使用 Developer ID Application 证书签名并通过 Apple 公证的分发方式需要加入 Apple Developer Program。参见 [Tauri macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)。
 
 ## 验证
 
@@ -201,6 +212,7 @@ Rust 回归测试通过 XLSX 回读检查多 Sheet、并集列、矩阵、Unicod
 │   │   └── request.rs # 受限 Curl/Fetch 数据解析与 HTTP 请求
 │   └── tauri.conf.json # Tauri 配置文件
 ├── scripts/build-macos.sh # Cargo 本机 .app 构建和完整 ad hoc 签名校验
+├── scripts/verify-macos-dmg.sh # macOS 发布 DMG 的签名和架构校验
 └── package.json       # 项目元数据与 JS 测试/npm 开发脚本
 ```
 

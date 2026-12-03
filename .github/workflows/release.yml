@@ -29,7 +29,7 @@ jobs:
 
             请根据您的操作系统和芯片架构选择对应的安装包：
 
-            | 操作系统 | 架构 | 推荐下载文件 | 说明 |
+            | 操作系统 | 架构 | Release 页面上的资产标签 | 说明 |
             | :--- | :--- | :--- | :--- |
             | **macOS** | M1/M2/M3... (aarch64) | `*-macOS-aarch64.dmg` | 苹果 M 系列芯片 |
             | **macOS** | Intel (x86_64) | `*-macOS-x86_64.dmg` | 旧款 Intel 芯片 Mac |
@@ -39,6 +39,15 @@ jobs:
             | **Linux** | aarch64 | `*-Linux-aarch64.deb` / `.AppImage` | ARM 设备（树莓派等） |
 
             > 不确定架构？macOS 点击左上角「苹果菜单 → 关于本机」查看；Windows 在「设置 → 系统 → 关于」查看。
+
+            #### macOS 首次打开
+
+            此发布流程生成的 macOS DMG 内含完整 ad hoc 签名的应用。该签名方式无需付费加入 Apple Developer Program，应用未经 Apple 公证。
+
+            1. 下载对应芯片架构的 DMG，将应用拖进「应用程序」并尝试打开。
+            2. 如果 macOS 提示无法验证开发者，先确认安装包来自本仓库的 GitHub Releases，再打开「系统设置 → 隐私与安全性」，找到这个应用并选择「仍要打开」，按提示确认。
+
+            已知 `v1.0.1` 的 Apple Silicon DMG 缺少完整的应用资源签名。请使用较新的发布包，或按仓库 README 从源码构建本机应用。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -53,11 +62,11 @@ jobs:
         include:
           # macOS
           - platform: macos-latest
-            args: '--target aarch64-apple-darwin'
+            macos_target: aarch64-apple-darwin
             name: macOS-aarch64
             bundle_dir: src-tauri/target/aarch64-apple-darwin/release/bundle
           - platform: macos-latest
-            args: '--target x86_64-apple-darwin'
+            macos_target: x86_64-apple-darwin
             name: macOS-x86_64
             bundle_dir: src-tauri/target/x86_64-apple-darwin/release/bundle
 
@@ -116,19 +125,34 @@ jobs:
         run: npm install
 
       # 只构建，不创建 Release（不传 tagName）
+      - name: Build Tauri app (macOS)
+        if: matrix.macos_target
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: --target ${{ matrix.macos_target }}
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+
       - name: Build Tauri app
+        if: ${{ ! matrix.macos_target }}
         uses: tauri-apps/tauri-action@v0
         with:
           args: ${{ matrix.args }}
 
       # ── macOS 上传 ──
       - name: Upload (macOS)
-        if: startsWith(matrix.name, 'macOS')
+        if: matrix.macos_target
         shell: bash
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          BUNDLE="${{ matrix.bundle_dir }}"
-          DMG=$(ls $BUNDLE/dmg/*.dmg | head -1)
+          shopt -s nullglob
+          DMGS=("${{ matrix.bundle_dir }}"/dmg/*.dmg)
+          if [[ ${#DMGS[@]} -ne 1 ]]; then
+            printf '预期恰有一个 DMG，实际找到 %s 个。\n' "${#DMGS[@]}" >&2
+            exit 1
+          fi
+          DMG=${DMGS[0]}
+          bash scripts/verify-macos-dmg.sh "$DMG" '${{ matrix.macos_target }}'
           gh release upload "${{ github.ref_name }}" \
             "$DMG#json2excel-gui-${VERSION}-${{ matrix.name }}.dmg" --clobber
         env:
