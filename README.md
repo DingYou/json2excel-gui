@@ -3,7 +3,7 @@
 一个基于 **Tauri** + **Rust** 开发的高性能 JSON 转 Excel 桌面应用。提供极简的交互体验，支持多种数据导入方式，并能智能识别嵌套的 JSON 数组结构。
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.1.0-green.svg)
+![Version](https://img.shields.io/badge/version-1.1.1-green.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-brightgreen.svg)
 
 ![App Mockup](docs/images/app_mockup.png)
@@ -146,7 +146,7 @@ CARGO_TARGET_DIR="$HOME/Library/Caches/json2excel-gui target" bash scripts/build
 - 若未来改用 Vite/TypeScript 打包、添加需要 JS 生成步骤的插件或配置前端构建钩子，应重新检查工具要求；“无需 Node”只适用于当前构建路径，不代表所有 Tauri 插件或项目都无需 Node。
 - Node/npm 仍用于 `npm run check`、JS 测试和当前发布 CI。以下安装示例使用默认 ARM64 target 目录；若自定义了缓存，请将 `APP` 改为脚本最后打印的准确路径，避免误用旧产物。
 
-以下安装命令先验证 ARM64 架构、1.1.0 版本和完整签名，再暂存到 `/Applications`。如已有同标识应用，先完整保留到带时间戳的备份目录；符号链接、不同标识、验证或权限失败都会停止，不盲目覆盖。代码块使用子 shell，不改变当前终端的错误处理选项：
+以下安装命令先验证 ARM64 架构、1.1.1 版本和完整签名，再暂存到 `/Applications`。如已有同标识应用，先完整保留到带时间戳的备份目录；符号链接、不同标识、验证或权限失败都会停止，不盲目覆盖。代码块使用子 shell，不改变当前终端的错误处理选项：
 
 ```bash
 (
@@ -155,7 +155,7 @@ APP="$PWD/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/json2excel-
 DEST="/Applications/json2excel-gui.app"
 test -w /Applications
 test "$(lipo -archs "$APP/Contents/MacOS/json2excel-gui")" = arm64
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = 1.1.0
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = 1.1.1
 codesign --verify --deep --strict --verbose=2 "$APP"
 STAGE=$(mktemp -d /Applications/.json2excel-install.XXXXXX)
 ditto "$APP" "$STAGE/json2excel-gui.app"
