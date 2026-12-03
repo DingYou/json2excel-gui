@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*'
 
+concurrency:
+  group: json2excel-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # 第一步：提前创建 Release 草稿，后续各平台构建完成后上传产物到这里
   create-release:
@@ -12,17 +16,72 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     outputs:
-      release_id: ${{ steps.create_release.outputs.id }}
+      version: ${{ steps.version.outputs.value }}
+      already_published: ${{ steps.existing.outputs.already_published }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Create release
-        id: create_release
+      - name: Check tag and package versions
+        id: version
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$GITHUB_REF_NAME" == "v$version" && "$version" =~ $pattern ]]
+          python3 - "$version" <<'PY'
+          import json
+          import pathlib
+          import sys
+          import tomllib
+
+          expected = sys.argv[1]
+          pkg = json.loads(pathlib.Path('package.json').read_text())
+          lock = json.loads(pathlib.Path('package-lock.json').read_text())
+          tauri = json.loads(pathlib.Path('src-tauri/tauri.conf.json').read_text())
+          cargo = tomllib.loads(pathlib.Path('src-tauri/Cargo.toml').read_text())
+          cargo_lock = tomllib.loads(pathlib.Path('src-tauri/Cargo.lock').read_text())
+          (root,) = (p for p in cargo_lock['package'] if p['name'] == pkg['name'])
+          versions = {
+              'package.json': pkg['version'],
+              'package-lock.json': lock['version'],
+              'package-lock.json root': lock['packages']['']['version'],
+              'tauri.conf.json': tauri['version'],
+              'Cargo.toml': cargo['package']['version'],
+              'Cargo.lock': root['version'],
+          }
+          for file, version in versions.items():
+              if version != expected:
+                  sys.exit(f'{file}: expected {expected} from tag, found {version}')
+          PY
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check existing release
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sc --arg tag "$GITHUB_REF_NAME" 'map(.[]) | map(select(.tag_name == $tag)) |
+              if length > 1 then error("multiple releases for one tag") else .[0] end')
+          if [[ "$existing" == null ]]; then
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+          elif jq -e '.draft == true' <<< "$existing" >/dev/null; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+            echo 'already_published=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+            echo 'already_published=true' >> "$GITHUB_OUTPUT"
+            echo 'Release already published; leaving it and its assets unchanged.'
+          fi
+
+      - name: Create release draft
+        if: steps.existing.outputs.present == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: "json2excel-gui ${{ github.ref_name }}"
-          draft: false
+          draft: true
           prerelease: false
           body: |
             ### 📥 下载指南
@@ -51,11 +110,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # 第二步：各平台并行构建并上传重命名后的产物
+  # 第二步：各平台并行构建和校验，暂存到 Actions，不直接修改 Release。
   build:
     needs: create-release
+    if: needs.create-release.outputs.already_published != 'true'
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -96,6 +156,8 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     name: Build (${{ matrix.name }})
+    env:
+      RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
 
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +168,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ 
+          targets: ${{
             (matrix.name == 'macOS-aarch64' || matrix.name == 'macOS-x86_64') && 'aarch64-apple-darwin,x86_64-apple-darwin' ||
             matrix.name == 'Windows-aarch64' && 'aarch64-pc-windows-msvc' ||
             '' }}
@@ -139,12 +201,10 @@ jobs:
         with:
           args: ${{ matrix.args }}
 
-      # ── macOS 上传 ──
-      - name: Upload (macOS)
+      - name: Stage verified macOS installer
         if: matrix.macos_target
         shell: bash
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           shopt -s nullglob
           DMGS=("${{ matrix.bundle_dir }}"/dmg/*.dmg)
           if [[ ${#DMGS[@]} -ne 1 ]]; then
@@ -153,17 +213,13 @@ jobs:
           fi
           DMG=${DMGS[0]}
           bash scripts/verify-macos-dmg.sh "$DMG" '${{ matrix.macos_target }}' --mcp-smoke
-          gh release upload "${{ github.ref_name }}" \
-            "$DMG#json2excel-gui-${VERSION}-${{ matrix.name }}.dmg" --clobber
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          cp "$DMG" "$RUNNER_TEMP/release-assets/json2excel-gui-$RELEASE_VERSION-${{ matrix.name }}.dmg"
 
-      # ── Linux 上传 ──
-      - name: Upload (Linux)
+      - name: Stage verified Linux installers
         if: startsWith(matrix.name, 'Linux')
         shell: bash
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           BUNDLE="${{ matrix.bundle_dir }}"
           shopt -s nullglob
           DEBS=("$BUNDLE"/deb/*.deb)
@@ -181,24 +237,25 @@ jobs:
           APPIMAGE_ABS=$(realpath "$APPIMAGE")
           (cd "$VERIFY_DIR" && "$APPIMAGE_ABS" --appimage-extract usr/bin/json2excel-mcp)
           node scripts/verify-mcp-binary.cjs "$VERIFY_DIR/squashfs-root/usr/bin/json2excel-mcp" "$ARCH"
-          gh release upload "${{ github.ref_name }}" \
-            "$DEB#json2excel-gui-${VERSION}-${{ matrix.name }}.deb" \
-            "$APPIMAGE#json2excel-gui-${VERSION}-${{ matrix.name }}.AppImage" \
-            --clobber
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          cp "$DEB" "$RUNNER_TEMP/release-assets/json2excel-gui-$RELEASE_VERSION-${{ matrix.name }}.deb"
+          cp "$APPIMAGE" "$RUNNER_TEMP/release-assets/json2excel-gui-$RELEASE_VERSION-${{ matrix.name }}.AppImage"
 
-      # ── Windows 上传 ──
-      - name: Upload (Windows)
+      - name: Stage verified Windows installers
         if: startsWith(matrix.name, 'Windows')
         shell: pwsh
         run: |
-          $VERSION = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $VERSION = $env:RELEASE_VERSION
           $BUNDLE = "${{ matrix.bundle_dir }}"
-          $ARTIFACTS = @()
-          $EXE = Get-ChildItem "$BUNDLE/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          $MSI = Get-ChildItem "$BUNDLE/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (!$EXE -and !$MSI) { throw 'No Windows installers found.' }
+          $exes = @(Get-ChildItem "$BUNDLE/nsis/*.exe" -File -ErrorAction SilentlyContinue)
+          $msis = @(Get-ChildItem "$BUNDLE/msi/*.msi" -File -ErrorAction SilentlyContinue)
+          if ($exes.Count -ne 1 -or $msis.Count -ne 1) {
+            throw 'Expected exactly one EXE and one MSI.'
+          }
+          $EXE = $exes[0]
+          $MSI = $msis[0]
+          $assets = Join-Path $env:RUNNER_TEMP 'release-assets'
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
           $releaseDir = Split-Path $BUNDLE -Parent
           $arch = if ('${{ matrix.name }}' -eq 'Windows-aarch64') { 'arm64' } else { 'x64' }
           node scripts/verify-mcp-binary.cjs "$releaseDir/json2excel-mcp.exe" $arch
@@ -224,7 +281,7 @@ jobs:
                 throw 'NSIS installer recipe is missing the MCP executable.'
               }
             }
-            $ARTIFACTS += "$($EXE.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}-setup.exe"
+            Copy-Item -LiteralPath $EXE.FullName -Destination (Join-Path $assets "json2excel-gui-${VERSION}-${{ matrix.name }}-setup.exe")
           }
           if ($MSI) {
             $recipes = Get-ChildItem "$releaseDir/wix" -Recurse -Filter main.wxs
@@ -251,10 +308,72 @@ jobs:
             } else {
               Write-Warning 'MSI extraction is unavailable. The generated WiX recipe passed verification.'
             }
-            $ARTIFACTS += "$($MSI.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}.msi"
+            Copy-Item -LiteralPath $MSI.FullName -Destination (Join-Path $assets "json2excel-gui-${VERSION}-${{ matrix.name }}.msi")
           }
-          if ($ARTIFACTS.Count -gt 0) {
-            gh release upload "${{ github.ref_name }}" $ARTIFACTS --clobber
-          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  # 第三步：只有六个构建全部通过、十个安装包在草稿中核对无误后才公开。
+  publish:
+    needs: [create-release, build]
+    if: needs.create-release.outputs.already_published != 'true' && needs.build.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Verify all installers and publish draft
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/release-assets"
+          shopt -s nullglob dotglob
+          files=(*)
+          prefix="json2excel-gui-$RELEASE_VERSION"
+          expected=(
+            "$prefix-macOS-aarch64.dmg" "$prefix-macOS-x86_64.dmg"
+            "$prefix-Linux-aarch64.deb" "$prefix-Linux-aarch64.AppImage"
+            "$prefix-Linux-x86_64.deb" "$prefix-Linux-x86_64.AppImage"
+            "$prefix-Windows-aarch64-setup.exe" "$prefix-Windows-aarch64.msi"
+            "$prefix-Windows-x86_64-setup.exe" "$prefix-Windows-x86_64.msi"
+          )
+          if [[ ${#files[@]} -ne ${#expected[@]} ]]; then
+            printf 'Expected %s staged assets, found %s.\n' "${#expected[@]}" "${#files[@]}" >&2
+            exit 1
+          fi
+          for asset in "${expected[@]}"; do
+            if [[ ! -f "$asset" || ! -s "$asset" ]]; then
+              printf 'Missing or empty installer: %s\n' "$asset" >&2
+              exit 1
+            fi
+          done
+
+          draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft,databaseId)
+          if [[ $(jq -r '.isDraft' <<< "$draft") == false ]]; then
+            echo 'Release is already public; no changes made.'
+            exit 0
+          fi
+          release_id=$(jq -er 'select(.isDraft == true) | .databaseId | select(type == "number")' <<< "$draft")
+          gh release upload "$GITHUB_REF_NAME" "${expected[@]}" --clobber
+
+          expected_json=$(printf '%s\n' "${expected[@]}" | jq -Rs 'split("\n")[:-1] | sort')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
+            jq -e --arg tag "$GITHUB_REF_NAME" --argjson expected "$expected_json" '
+              .tag_name == $tag and .draft == true and
+              ([.assets[].name] | sort) == $expected and
+              all(.assets[]; .state == "uploaded" and .size > 0)' >/dev/null
+          gh release edit "$GITHUB_REF_NAME" --verify-tag --draft=false
