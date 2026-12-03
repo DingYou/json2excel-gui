@@ -8,6 +8,20 @@ const source = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
 const installerSource = fs.readFileSync(path.join(root, 'src/mcp-install.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
 
+test('viewport prevents edge overscroll and has a theme-aware canvas behind the page', () => {
+  const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
+  const viewport = css.match(/^html\s*\{([^}]+)\}/m)?.[1] ?? '';
+  assert.match(viewport, /\boverscroll-behavior:\s*none\s*;/);
+  assert.match(viewport, /\bbackground-color:\s*var\(--bg-gradient-mid\)\s*;/);
+  assert.doesNotMatch(viewport, /\boverflow(?:-[xy])?\s*:/);
+  for (const selector of ['body', '\\.code-textarea', '\\.mcp-dialog']) {
+    const rule = css.match(new RegExp('^' + selector + '\\s*\\{([^}]+)\\}', 'm'))?.[1] ?? '';
+    assert.match(rule, /\boverflow(?:-[xy])?:\s*auto\s*;/, selector);
+    assert.doesNotMatch(rule, /\boverscroll-behavior\b/, selector);
+  }
+});
+
+
 class Element {
   constructor(tag = 'div', attrs = {}) {
     this.tagName = tag; this.attrs = { ...attrs }; this.children = []; this.style = {};

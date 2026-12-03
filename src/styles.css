@@ -99,6 +99,12 @@
   padding: 0;
 }
 
+/* 保持视口底色随主题切换；只禁用边缘回弹，不禁用滚动。 */
+html {
+  background-color: var(--bg-gradient-mid);
+  overscroll-behavior: none;
+}
+
 body {
   background: linear-gradient(135deg,
       var(--bg-gradient-start),
