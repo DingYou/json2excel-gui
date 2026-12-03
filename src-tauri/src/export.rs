@@ -2,6 +2,12 @@ use rust_xlsxwriter::{Format, Workbook};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashSet};
 
+pub(crate) const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub(crate) fn exceeds_json_input_limit(bytes: u64) -> bool {
+    bytes > MAX_JSON_BYTES
+}
+
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct ArrayFieldInfo {
     /// JSON Pointer, prefixed with root for display; escapes ~ and / unambiguously.
@@ -57,8 +63,8 @@ fn discover<'a>(value: &'a Value, path: &str, name: &str, out: &mut Vec<Dataset<
 }
 
 fn parse(content: &str) -> Result<Value, String> {
-    if content.len() > 64 * 1024 * 1024 {
-        return Err("JSON 内容超过 64 MiB 限制".into());
+    if exceeds_json_input_limit(content.len() as u64) {
+        return Err("JSON 内容超过 2 GiB 限制".into());
     }
     let value: Value = serde_json::from_str(content).map_err(|e| format!("解析 JSON 失败: {e}"))?;
     if !value.is_array() && !value.is_object() {
@@ -252,6 +258,12 @@ mod tests {
             }
             assert!(positions.contains(&(last, 0)));
         }
+    }
+
+    #[test]
+    fn json_input_size_limit_accepts_exact_byte_count() {
+        assert!(!exceeds_json_input_limit(2_147_483_648));
+        assert!(exceeds_json_input_limit(2_147_483_649));
     }
 
     #[test]

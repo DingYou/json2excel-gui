@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_COMMAND: usize = 1024 * 1024;
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+const MAX_RESPONSE: usize = 1024 * 1024 * 1024;
+const RESPONSE_TOO_LARGE: &str = "响应超过 1 GiB 限制";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 static REQUEST_ACTIVE: AtomicBool = AtomicBool::new(false);
 struct RequestGuard;
 impl Drop for RequestGuard {
@@ -31,10 +33,10 @@ pub async fn execute(command: &str) -> Result<String, String> {
         .map_err(|_| "已有请求正在执行，请等待完成".to_string())?;
     let _guard = RequestGuard;
     let request = parse(command)?;
-    send(request, Duration::from_secs(30)).await
+    send(request, REQUEST_TIMEOUT, MAX_RESPONSE).await
 }
 
-async fn send(request: Request, timeout: Duration) -> Result<String, String> {
+async fn send(request: Request, timeout: Duration, max_response: usize) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
@@ -59,9 +61,9 @@ async fn send(request: Request, timeout: Duration) -> Result<String, String> {
     }
     if response
         .content_length()
-        .is_some_and(|n| n > MAX_RESPONSE as u64)
+        .is_some_and(|n| n > max_response as u64)
     {
-        return Err("响应超过 16 MiB 限制".into());
+        return Err(RESPONSE_TOO_LARGE.into());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
@@ -69,8 +71,8 @@ async fn send(request: Request, timeout: Duration) -> Result<String, String> {
         .await
         .map_err(|e| format!("读取响应失败: {}", e.without_url()))?
     {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
-            return Err("响应超过 16 MiB 限制".into());
+        if chunk.len() > max_response - bytes.len() {
+            return Err(RESPONSE_TOO_LARGE.into());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -650,44 +652,44 @@ mod tests {
             json
         );
         thread.join().unwrap();
+
+        let body_len = 26 * 1024 * 1024;
+        let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\n\r\n");
+        let mut response = Vec::with_capacity(headers.len() + body_len);
+        response.extend_from_slice(headers.as_bytes());
+        response.resize(headers.len() + body_len - json.len(), b' ');
+        response.extend_from_slice(json.as_bytes());
+        let (url, thread) = server(response);
+        let body = tauri::async_runtime::block_on(execute(&format!("curl '{url}'")));
+        thread.join().unwrap();
+        let body = body.unwrap();
+        assert_eq!(body.len(), body_len);
+        assert!(body.ends_with(json));
+
         for response in [
             b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1\r\nContent-Length: 0\r\n\r\n"
                 .to_vec(),
             b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n".to_vec(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nno!".to_vec(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n\xff".to_vec(),
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-                MAX_RESPONSE + 1
-            )
-            .into_bytes(),
         ] {
             let (url, thread) = server(response);
             assert!(tauri::async_runtime::block_on(execute(&format!("curl '{url}'"))).is_err());
             thread.join().unwrap();
         }
-        // No Content-Length: enforce the bound while streaming as well.
-        let mut response = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
-        response.resize(response.len() + MAX_RESPONSE + 1, b' ');
-        let (url, thread) = server(response);
-        let error = tauri::async_runtime::block_on(execute(&format!("curl '{url}'"))).unwrap_err();
-        assert!(error.contains("16 MiB"));
-        thread.join().unwrap();
 
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 1024]);
-            std::thread::sleep(Duration::from_millis(200));
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-        });
-        assert!(
-            tauri::async_runtime::block_on(send(parse(&url).unwrap(), Duration::from_millis(50)))
-                .is_err()
-        );
-        thread.join().unwrap();
+        // Send only headers to test the real limit without allocating the declared body.
+        for (length, expected) in [
+            (1_073_741_824, "读取响应失败:"),
+            (1_073_741_825, "响应超过 1 GiB 限制"),
+        ] {
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            let (url, thread) = server(response.into_bytes());
+            let error =
+                tauri::async_runtime::block_on(execute(&format!("curl '{url}'"))).unwrap_err();
+            thread.join().unwrap();
+            assert!(error.starts_with(expected), "{error}");
+        }
 
         // Busy guard releases after every error, without queuing unlimited requests.
         REQUEST_ACTIVE.store(true, Ordering::Release);
@@ -699,5 +701,69 @@ mod tests {
         REQUEST_ACTIVE.store(false, Ordering::Release);
         assert!(tauri::async_runtime::block_on(execute("invalid")).is_err());
         assert!(!REQUEST_ACTIVE.load(Ordering::Acquire));
+    }
+
+    fn send_response(response: Vec<u8>, max_response: usize) -> Result<String, String> {
+        let (url, thread) = server(response);
+        let result = tauri::async_runtime::block_on(send(
+            parse(&url).unwrap(),
+            REQUEST_TIMEOUT,
+            max_response,
+        ));
+        thread.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn response_stream_limits_decoded_bytes() {
+        // gzip -n of [] followed by 63 ASCII spaces.
+        const GZIP_JSON: &[u8] = &[
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x8b, 0x8e, 0x55, 0xa0,
+            0x0c, 0x00, 0x00, 0xe6, 0xa2, 0x97, 0x74, 0x41, 0x00, 0x00, 0x00,
+        ];
+        let json = format!("[]{}", " ".repeat(63));
+        let (first, second) = json.split_at(32);
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
+            first.len(),
+            second.len()
+        );
+        let mut compressed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            GZIP_JSON.len()
+        )
+        .into_bytes();
+        compressed.extend_from_slice(GZIP_JSON);
+        for response in [chunked.into_bytes(), compressed] {
+            assert_eq!(send_response(response.clone(), 65).unwrap(), json);
+            assert_eq!(
+                send_response(response, 64).unwrap_err(),
+                "响应超过 1 GiB 限制"
+            );
+        }
+    }
+
+    #[test]
+    fn request_timeout_covers_response_body() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = stream.write_all(b"]");
+        });
+        let error = tauri::async_runtime::block_on(send(
+            parse(&url).unwrap(),
+            Duration::from_millis(250),
+            MAX_RESPONSE,
+        ))
+        .unwrap_err();
+        thread.join().unwrap();
+        assert!(error.starts_with("读取响应失败:"), "{error}");
     }
 }

@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
+const SOURCE_TOO_LARGE: &str = "JSON 文件超过 2 GiB 限制";
 
 pub fn expand_tilde(path: &str) -> PathBuf {
     if (path == "~" || path.starts_with("~/") || path.starts_with("~\\"))
@@ -19,15 +19,23 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 
 pub fn read_source(path: &Path) -> Result<(String, Handle), String> {
     let file = File::open(path).map_err(|e| format!("读取文件失败: {e}"))?;
+    let size = file
+        .metadata()
+        .map_err(|e| format!("读取文件失败: {e}"))?
+        .len();
+    if export::exceeds_json_input_limit(size) {
+        return Err(SOURCE_TOO_LARGE.into());
+    }
     let handle = Handle::from_file(file.try_clone().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    let mut content = String::new();
-    file.take(MAX_JSON_BYTES + 1)
-        .read_to_string(&mut content)
+    let mut bytes = Vec::new();
+    file.take(export::MAX_JSON_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("读取文件失败: {e}"))?;
-    if content.len() as u64 > MAX_JSON_BYTES {
-        return Err("JSON 文件超过 64 MiB 限制".into());
+    if export::exceeds_json_input_limit(bytes.len() as u64) {
+        return Err(SOURCE_TOO_LARGE.into());
     }
+    let content = String::from_utf8(bytes).map_err(|e| format!("读取文件失败: {e}"))?;
     Ok((content, handle))
 }
 
