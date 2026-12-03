@@ -152,7 +152,7 @@ jobs:
             exit 1
           fi
           DMG=${DMGS[0]}
-          bash scripts/verify-macos-dmg.sh "$DMG" '${{ matrix.macos_target }}'
+          bash scripts/verify-macos-dmg.sh "$DMG" '${{ matrix.macos_target }}' --mcp-smoke
           gh release upload "${{ github.ref_name }}" \
             "$DMG#json2excel-gui-${VERSION}-${{ matrix.name }}.dmg" --clobber
         env:
@@ -165,8 +165,22 @@ jobs:
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           BUNDLE="${{ matrix.bundle_dir }}"
-          DEB=$(ls $BUNDLE/deb/*.deb | head -1)
-          APPIMAGE=$(ls $BUNDLE/appimage/*.AppImage | head -1)
+          shopt -s nullglob
+          DEBS=("$BUNDLE"/deb/*.deb)
+          APPIMAGES=("$BUNDLE"/appimage/*.AppImage)
+          if [[ ${#DEBS[@]} -ne 1 || ${#APPIMAGES[@]} -ne 1 ]]; then
+            printf '预期恰有一个 deb 和一个 AppImage。\n' >&2
+            exit 1
+          fi
+          DEB=${DEBS[0]}
+          APPIMAGE=${APPIMAGES[0]}
+          VERIFY_DIR=$(mktemp -d "$RUNNER_TEMP/json2excel-mcp.XXXXXX")
+          if [[ '${{ matrix.name }}' == Linux-aarch64 ]]; then ARCH=arm64; else ARCH=x64; fi
+          dpkg-deb -x "$DEB" "$VERIFY_DIR/deb"
+          node scripts/verify-mcp-binary.cjs "$VERIFY_DIR/deb/usr/bin/json2excel-mcp" "$ARCH"
+          APPIMAGE_ABS=$(realpath "$APPIMAGE")
+          (cd "$VERIFY_DIR" && "$APPIMAGE_ABS" --appimage-extract usr/bin/json2excel-mcp)
+          node scripts/verify-mcp-binary.cjs "$VERIFY_DIR/squashfs-root/usr/bin/json2excel-mcp" "$ARCH"
           gh release upload "${{ github.ref_name }}" \
             "$DEB#json2excel-gui-${VERSION}-${{ matrix.name }}.deb" \
             "$APPIMAGE#json2excel-gui-${VERSION}-${{ matrix.name }}.AppImage" \
@@ -183,9 +197,62 @@ jobs:
           $BUNDLE = "${{ matrix.bundle_dir }}"
           $ARTIFACTS = @()
           $EXE = Get-ChildItem "$BUNDLE/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($EXE) { $ARTIFACTS += "$($EXE.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}-setup.exe" }
           $MSI = Get-ChildItem "$BUNDLE/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($MSI) { $ARTIFACTS += "$($MSI.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}.msi" }
+          if (!$EXE -and !$MSI) { throw 'No Windows installers found.' }
+          $releaseDir = Split-Path $BUNDLE -Parent
+          $arch = if ('${{ matrix.name }}' -eq 'Windows-aarch64') { 'arm64' } else { 'x64' }
+          node scripts/verify-mcp-binary.cjs "$releaseDir/json2excel-mcp.exe" $arch
+          if ($LASTEXITCODE -ne 0) { throw 'MCP executable failed verification.' }
+          $extractor = Get-Command 7z -ErrorAction SilentlyContinue
+
+          if ($EXE) {
+            $extracted = $false
+            if ($extractor) {
+              $temp = Join-Path $env:RUNNER_TEMP "json2excel-nsis-$arch"
+              7z x $EXE.FullName "-o$temp" -y
+              $extracted = $LASTEXITCODE -eq 0
+            }
+            if ($extracted) {
+              $payload = @(Get-ChildItem $temp -Recurse -File -Filter json2excel-mcp.exe)
+              if ($payload.Count -ne 1) { throw 'NSIS installer must contain one MCP executable.' }
+              node scripts/verify-mcp-binary.cjs $payload[0].FullName $arch
+              if ($LASTEXITCODE -ne 0) { throw 'Bundled NSIS MCP executable failed verification.' }
+            } else {
+              Write-Warning 'NSIS extraction is unavailable. Checking the generated installer recipe.'
+              $recipes = Get-ChildItem "$releaseDir/nsis" -Recurse -Filter installer.nsi
+              if (!($recipes | Select-String 'File /a "/oname=json2excel-mcp\.exe"')) {
+                throw 'NSIS installer recipe is missing the MCP executable.'
+              }
+            }
+            $ARTIFACTS += "$($EXE.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}-setup.exe"
+          }
+          if ($MSI) {
+            $recipes = Get-ChildItem "$releaseDir/wix" -Recurse -Filter main.wxs
+            $files = @(foreach ($recipe in $recipes) {
+              Select-Xml -LiteralPath $recipe.FullName -XPath '//*[local-name()="File" and @Source]' |
+                Where-Object { [IO.Path]::GetFileName($_.Node.GetAttribute('Source')) -eq 'json2excel-mcp.exe' }
+            })
+            if ($files.Count -ne 1) { throw 'WiX installer recipe must contain one MCP executable.' }
+            $extracted = $false
+            if ($extractor) {
+              # WiX stores the payload inside the cabinet under the File table ID.
+              $id = $files[0].Node.GetAttribute('Id')
+              $temp = Join-Path $env:RUNNER_TEMP "json2excel-msi-$arch"
+              7z x $MSI.FullName $id "-o$temp" -y
+              $extracted = $LASTEXITCODE -eq 0
+            }
+            if ($extracted) {
+              $payload = Join-Path $temp $id
+              if (!(Test-Path -LiteralPath $payload -PathType Leaf)) { throw 'MSI cabinet is missing the MCP executable.' }
+              $executable = Join-Path $temp 'json2excel-mcp.exe'
+              Move-Item -LiteralPath $payload -Destination $executable
+              node scripts/verify-mcp-binary.cjs $executable $arch
+              if ($LASTEXITCODE -ne 0) { throw 'Bundled MSI MCP executable failed verification.' }
+            } else {
+              Write-Warning 'MSI extraction is unavailable. The generated WiX recipe passed verification.'
+            }
+            $ARTIFACTS += "$($MSI.FullName)#json2excel-gui-${VERSION}-${{ matrix.name }}.msi"
+          }
           if ($ARTIFACTS.Count -gt 0) {
             gh release upload "${{ github.ref_name }}" $ARTIFACTS --clobber
           }

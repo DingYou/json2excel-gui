@@ -22,8 +22,16 @@
 
   <main class="container">
     <div class="card">
-      <!-- 按钮容器: 主题与多语言 -->
+      <!-- 安装 MCP、语言与主题 -->
       <div class="top-controls">
+        <button type="button" id="btn-install-mcp" class="control-btn" aria-haspopup="dialog" aria-controls="mcp-dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-5 5h0a5 5 0 0 1-5-5V8Zm5 8v5m-7-13h14" />
+          </svg>
+          <span id="mcp-button-label">安装 MCP</span>
+        </button>
+
         <button type="button" id="btn-lang" class="control-btn" data-tooltip="切换到英文" aria-label="当前语言：中文，切换到英文">
           <svg class="icon-lang" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
@@ -172,6 +180,59 @@
         data-i18n="revealInExplorer">在文件夹中显示</button>
     </div>
   </main>
+
+  <dialog class="mcp-dialog" id="mcp-dialog" aria-labelledby="mcp-title" aria-describedby="mcp-description">
+    <header class="mcp-header">
+      <span class="mcp-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-5 5h0a5 5 0 0 1-5-5V8Zm5 8v5m-7-13h14" />
+        </svg>
+      </span>
+      <div>
+        <h2 id="mcp-title" tabindex="-1">安装 MCP</h2>
+        <p id="mcp-description">安装 JSON → Excel MCP，可同时为选中的客户端注册。</p>
+      </div>
+      <button type="button" class="mcp-close" id="mcp-close" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="m6 6 12 12M18 6 6 18" />
+        </svg>
+      </button>
+    </header>
+
+    <div id="mcp-selection" class="mcp-body">
+      <p id="mcp-detection-message" class="mcp-message" role="status" hidden></p>
+      <button type="button" class="btn-secondary mcp-inline-action" id="mcp-detect-again" hidden>重新检测</button>
+      <fieldset id="mcp-clients" hidden>
+        <legend id="mcp-client-legend">选择要注册的客户端</legend>
+        <div id="mcp-client-list" class="mcp-rows"></div>
+      </fieldset>
+    </div>
+
+    <div id="mcp-result" class="mcp-body" hidden>
+      <div class="mcp-program">
+        <div class="mcp-program-heading">
+          <p id="mcp-path-label">程序安装路径</p>
+          <button type="button" id="mcp-copy-path" class="btn-secondary mcp-inline-action">复制路径</button>
+        </div>
+        <code id="mcp-path"></code>
+        <p id="mcp-copy-feedback" class="mcp-message" role="status" hidden></p>
+      </div>
+      <ul id="mcp-result-list" class="mcp-rows mcp-results" aria-label="客户端注册结果" hidden></ul>
+    </div>
+
+    <p id="mcp-install-feedback" class="mcp-message" role="status" hidden></p>
+    <p id="mcp-install-error" class="mcp-message mcp-error" role="alert" hidden></p>
+    <footer class="mcp-footer">
+      <button type="button" class="mcp-close-action" id="mcp-cancel">取消</button>
+      <div class="mcp-actions">
+        <button type="button" class="btn-secondary" id="mcp-install-only">仅安装</button>
+        <button type="button" class="btn-primary" id="mcp-install-register" disabled>安装并注册</button>
+        <button type="button" class="btn-primary" id="mcp-retry" hidden>重试失败项</button>
+        <button type="button" class="btn-primary" id="mcp-done" hidden>完成</button>
+      </div>
+    </footer>
+  </dialog>
 </body>
 
 </html>

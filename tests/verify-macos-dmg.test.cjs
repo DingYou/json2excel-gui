@@ -35,6 +35,10 @@ attach)
   app="$6/Fixture App.app/Contents"
   mkdir -p "$app/MacOS" "$app/_CodeSignature"
   touch "$app/Info.plist" "$app/MacOS/fixture"
+  if [ "\${TEST_NO_MCP:-0}" = 0 ]; then
+    touch "$app/MacOS/json2excel-mcp"
+    chmod +x "$app/MacOS/json2excel-mcp"
+  fi
   if [ "\${TEST_NO_RESOURCES:-0}" = 0 ]; then touch "$app/_CodeSignature/CodeResources"; fi
   ;;
 detach)
@@ -63,13 +67,25 @@ esac`);
 *) exit 99 ;;
 esac`);
   write('plutil', 'test "$1 $2 $3 $4 $5" = "-extract CFBundleExecutable raw -o -"\ntest -f "$6"\nprintf "fixture\\n"');
-  write('lipo', 'test "$1" = -archs\ntest -f "$2"\nprintf "lipo\\n" >> "$TEST_LOG"\nprintf "%s\\n" "$TEST_ARCH"');
+  write('lipo', `test "$1" = -archs
+test -f "$2"
+case "$2" in
+*/json2excel-mcp)
+  printf 'lipo-mcp\\n' >> "$TEST_LOG"
+  printf '%s\\n' "\${TEST_MCP_ARCH:-$TEST_ARCH}";;
+*)
+  printf 'lipo\\n' >> "$TEST_LOG"
+  printf '%s\\n' "$TEST_ARCH";;
+esac`);
+  write('node', `test -x "$2"
+printf 'smoke-%s\\n' "$3" >> "$TEST_LOG"
+test "\${TEST_SMOKE_FAIL:-0}" = 0`);
 
   return {
     tmp,
-    run(target = 'aarch64-apple-darwin', overrides = {}, file = dmg) {
+    run(target = 'aarch64-apple-darwin', overrides = {}, file = dmg, extra = []) {
       fs.rmSync(log, { force: true });
-      return spawnSync('/bin/bash', [script, file, target], {
+      return spawnSync('/bin/bash', [script, file, target, ...extra], {
         cwd: dir,
         env: {
           ...process.env,
@@ -92,9 +108,29 @@ test('DMG verification checks the mounted bundle for both macOS targets', posix,
   for (const [target, arch] of [['aarch64-apple-darwin', 'arm64'], ['x86_64-apple-darwin', 'x86_64']]) {
     const result = f.run(target, { TEST_ARCH: arch });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(f.calls(), ['attach', 'verify', 'describe', 'lipo', 'detach']);
+    assert.deepEqual(f.calls(), ['attach', 'verify', 'describe', 'lipo', 'lipo-mcp', 'detach']);
     assert.deepEqual(fs.readdirSync(f.tmp), []);
   }
+});
+
+test('DMG verification requires the MCP binary and runs an optional stdio check', posix, t => {
+  const f = fixture(t);
+  const missing = f.run(undefined, { TEST_NO_MCP: 1 });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /缺少可执行的 json2excel-mcp/);
+  assert.equal(f.calls().at(-1), 'detach');
+
+  const wrongArch = f.run(undefined, { TEST_MCP_ARCH: 'x86_64' });
+  assert.notEqual(wrongArch.status, 0);
+  assert.match(wrongArch.stderr, /MCP 架构.*x86_64.*arm64/);
+  assert.equal(f.calls().at(-1), 'detach');
+
+  const smoke = f.run('x86_64-apple-darwin', { TEST_ARCH: 'x86_64' }, undefined, ['--mcp-smoke']);
+  assert.equal(smoke.status, 0, smoke.stderr);
+  assert.deepEqual(f.calls().slice(-3), ['lipo-mcp', 'smoke-x64', 'detach']);
+
+  assert.notEqual(f.run(undefined, { TEST_SMOKE_FAIL: 1 }, undefined, ['--mcp-smoke']).status, 0);
+  assert.deepEqual(f.calls().slice(-3), ['lipo-mcp', 'smoke-arm64', 'detach']);
 });
 
 test('DMG verification rejects invalid, non-ad-hoc and incomplete signatures before checking architecture', posix, t => {

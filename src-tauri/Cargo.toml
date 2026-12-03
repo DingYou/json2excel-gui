@@ -4,10 +4,16 @@ version = "1.0.1"
 description = "JSON to Excel 转换工具"
 authors = ["you"]
 edition = "2024"
+default-run = "json2excel-gui"
 
 [lib]
 name = "json2excel_gui_lib"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "json2excel-mcp"
+path = "src/bin/json2excel-mcp.rs"
+test = false
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,9 +30,14 @@ same-file = "1"
 sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "deflate"] }
 rust_xlsxwriter = { version = "0.81.0", default-features = false }
+rmcp = { version = "3.12.0", default-features = false, features = ["macros", "server", "transport-io"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+toml_edit = "0.23"
+jsonc-parser = { version = "0.34", features = ["cst"] }
 
 [dev-dependencies]
 calamine = { version = "0.35", default-features = false }
+tokio = { version = "1", features = ["io-util", "process", "time"] }
 
 [profile.release]
 strip = true      # 剥离调试符号

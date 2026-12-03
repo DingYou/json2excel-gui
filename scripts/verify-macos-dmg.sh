@@ -3,10 +3,11 @@ set -euo pipefail
 
 fail() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
-[[ $# -eq 2 ]] || fail '用法：bash scripts/verify-macos-dmg.sh <DMG 路径> <macOS Rust target>'
+[[ $# -eq 2 || ( $# -eq 3 && $3 == --mcp-smoke ) ]] ||
+  fail '用法：bash scripts/verify-macos-dmg.sh <DMG 路径> <macOS Rust target> [--mcp-smoke]'
 case "$2" in
-  aarch64-apple-darwin) arch=arm64 ;;
-  x86_64-apple-darwin) arch=x86_64 ;;
+  aarch64-apple-darwin) arch=arm64; node_arch=arm64 ;;
+  x86_64-apple-darwin) arch=x86_64; node_arch=x64 ;;
   *) fail "不支持目标 ${2}。" ;;
 esac
 dmg=$1
@@ -51,3 +52,10 @@ executable=$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.pli
   fail '应用缺少有效的主可执行文件。'
 actual_arch=$(lipo -archs "$app/Contents/MacOS/$executable")
 [[ $actual_arch == "$arch" ]] || fail "应用架构为 ${actual_arch}，预期 ${arch}。"
+mcp="$app/Contents/MacOS/json2excel-mcp"
+[[ -f $mcp && -x $mcp && ! -L $mcp ]] || fail '应用缺少可执行的 json2excel-mcp。'
+actual_mcp_arch=$(lipo -archs "$mcp")
+[[ $actual_mcp_arch == "$arch" ]] || fail "MCP 架构为 ${actual_mcp_arch}，预期 ${arch}。"
+if [[ ${3:-} == --mcp-smoke ]]; then
+  node "$(dirname "${BASH_SOURCE[0]}")/verify-mcp-binary.cjs" "$mcp" "$node_arch"
+fi

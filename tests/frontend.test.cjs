@@ -5,12 +5,13 @@ const vm = require('node:vm');
 const path = require('node:path');
 const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+const installerSource = fs.readFileSync(path.join(root, 'src/mcp-install.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
 
 class Element {
   constructor(tag = 'div', attrs = {}) {
     this.tagName = tag; this.attrs = { ...attrs }; this.children = []; this.style = {};
-    this.value = ''; this.listeners = {}; this.disabled = false; this.textContent = '';
+    this.value = ''; this.listeners = {}; this.disabled = false; this.hidden = false; this.textContent = '';
     this.classList = {
       add: name => { this.className = [...new Set([...(this.className || '').split(' ').filter(Boolean), name])].join(' '); },
       remove: name => { this.className = (this.className || '').split(' ').filter(value => value !== name).join(' '); },
@@ -28,6 +29,8 @@ class Element {
   getAttribute(key) { return this.attrs[key] ?? null; }
   removeAttribute(key) { delete this.attrs[key]; }
   focus() { this.ownerDocument.activeElement = this; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.listeners.close?.(); }
   querySelectorAll(selector) {
     const all = this.descendants();
     if (selector.includes("input[type='checkbox']")) return all.filter(el => el.type === 'checkbox' && (!selector.endsWith(':checked') || el.checked));
@@ -38,7 +41,7 @@ class Element {
   set innerHTML(_) { throw new Error('HTML injection sinks are not permitted'); }
 }
 
-function setup({ savedLang = null } = {}) {
+function setup({ savedLang = null, invoke, writeClipboard, execCopy } = {}) {
   const elements = Object.fromEntries(Array.from(html.matchAll(/\bid="([^"]+)"/g), match => [`#${match[1]}`, new Element()]));
   const convert = elements['#btn-convert'];
   const text = new Element('span'); text.className = 'btn-text'; convert.appendChild(text);
@@ -47,16 +50,26 @@ function setup({ savedLang = null } = {}) {
   const translated = Array.from(html.matchAll(/\bdata-i18n="([^"]+)"/g), match => new Element('span', { 'data-i18n': match[1] }));
   const placeholders = Array.from(html.matchAll(/\bdata-i18n-placeholder="([^"]+)"/g), match => new Element('input', { 'data-i18n-placeholder': match[1] }));
   const calls = [];
+  const selection = {
+    range: null,
+    removeAllRanges() { this.range = null; },
+    addRange(range) { this.range = range; }
+  };
   const storage = new Map(savedLang === null ? [] : [['json2excel-lang', savedLang]]);
   const callbacks = {};
   const document = {
     activeElement: null,
     documentElement: new Element('html', { lang: 'zh-CN' }),
     createElement: tag => { const element = new Element(tag); element.ownerDocument = document; return element; },
+    createRange: () => ({ selectNodeContents(element) { this.element = element; } }),
+    getSelection: () => selection,
+    execCommand: command => execCopy?.(command, selection.range?.element.textContent),
     querySelector: selector => elements[selector] || null,
     querySelectorAll: selector => {
       if (selector.startsWith('#field-list ')) return elements['#field-list'].querySelectorAll(selector.slice(12));
-      if (selector === 'input, textarea, button') return Object.values(elements);
+      if (selector === '.container input, .container textarea, .container button') {
+        return Object.entries(elements).filter(([id]) => !id.startsWith('#mcp-')).map(([, element]) => element);
+      }
       if (selector === '[data-i18n]') return translated;
       if (selector === '[data-i18n-placeholder]') return placeholders;
       return [];
@@ -65,12 +78,17 @@ function setup({ savedLang = null } = {}) {
   for (const el of [...Object.values(elements), ...Object.values(elements).flatMap(el => el.descendants()), ...translated, ...placeholders, document.documentElement]) el.ownerDocument = document;
   const context = vm.createContext({
     document, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, setTimeout() {}, clearTimeout() {}, console,
+    navigator: writeClipboard ? { clipboard: { writeText: writeClipboard } } : {},
     window: {
-      __TAURI__: { core: { invoke: async (name, args) => { calls.push({ name, args }); return [{ path: 'root', count: 1, is_matrix: false }]; } }, dialog: {} },
+      __TAURI__: { core: { invoke: async (name, args) => {
+        calls.push({ name, args });
+        return invoke ? invoke(name, args) : [{ path: 'root', count: 1, is_matrix: false }];
+      } }, dialog: {} },
       matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener: (event, callback) => { callbacks[event] = callback; },
     },
   });
-  vm.runInContext(source, context);
+  vm.runInContext(installerSource.replace(/^export (?=function)/m, ''), context);
+  vm.runInContext(source.replace(/^import \{ createMcpInstaller \} from "\.\/mcp-install\.js";\n/m, ''), context);
   callbacks.DOMContentLoaded();
   return { context, elements, calls, storage, document, translated, run: code => vm.runInContext(code, context) };
 }
@@ -128,7 +146,7 @@ test('strict CSP permits IPC and packaged assets without inline/eval sinks', () 
   assert.match(csp, /style-src 'self'/);
   assert.match(csp, /connect-src ipc: http:\/\/ipc.localhost/);
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
-  assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|JSON\.parse|JSON\.stringify|\beval\s*\(/);
+  assert.doesNotMatch(source + installerSource, /innerHTML|outerHTML|insertAdjacentHTML|JSON\.parse|JSON\.stringify|\beval\s*\(/);
   assert.doesNotMatch(html, /\sstyle=|\son\w+=/);
 });
 
@@ -188,4 +206,224 @@ test('locale change preserves checkbox identity/state/focus and pasted-text sele
   assert.equal(input.value, '[{"id":9007199254740993}]');
   assert.equal(checkboxes[0].checked, false);
   assert.match(app.elements['#field-list'].querySelectorAll('.field-meta')[1].textContent, /项, 矩阵/);
+});
+
+function mcpControl(app, name) {
+  return app.elements[`#mcp-${name}`];
+}
+
+function openMcp(app) {
+  return app.elements['#btn-install-mcp'].listeners.click();
+}
+
+function mcpRow(app, list, clientId) {
+  return mcpControl(app, list).children.find(row =>
+    row.descendants().some(element => element.id?.endsWith(`-${clientId}-status`)));
+}
+
+function check(control, value = true) {
+  control.checked = value;
+  control.listeners.change();
+}
+
+function installRequests(app) {
+  return app.calls.filter(call => call.name === 'install_mcp').map(({ args: { request } }) => ({
+    clients: Array.from(request.clients),
+    replace: Array.from(request.replace)
+  }));
+}
+
+function pending() {
+  let resolve;
+  let reject;
+  const promise = new Promise((onSuccess, onError) => { resolve = onSuccess; reject = onError; });
+  return { promise, resolve, reject };
+}
+
+const installedPath = '/Applications/JSON to Excel/app data/<MCP>/json2excel-mcp';
+const detectedCodex = { id: 'codex', name: 'Codex', status: 'available' };
+const detectedClaude = { id: 'claude', name: 'Claude Code', status: 'available' };
+
+test('MCP entry precedes language and loads only detected clients when opened; cancel keeps configuration unchanged', async () => {
+  assert.match(html, /class="top-controls">\s*<button[^>]*id="btn-install-mcp"[\s\S]*?<button[^>]*id="btn-lang"/);
+  const app = setup({ invoke: async () => ({ installed: true, clients: [detectedCodex] }) });
+  assert.equal(app.calls.length, 0);
+  assert.equal(mcpControl(app, 'button-label').textContent, '安装 MCP');
+  await openMcp(app);
+  assert.deepEqual(app.calls, [{ name: 'inspect_mcp_installation', args: undefined }]);
+  assert.equal(mcpControl(app, 'dialog').open, true);
+  assert.equal(app.document.activeElement, mcpControl(app, 'title'));
+  assert.match(mcpControl(app, 'description').textContent, /已安装/);
+  assert.equal(mcpControl(app, 'client-list').children.length, 1);
+  const [choice] = mcpRow(app, 'client-list', 'codex').querySelectorAll("input[type='checkbox']");
+  assert.equal(Boolean(choice.checked), false);
+  assert.equal(mcpControl(app, 'install-register').disabled, true);
+  check(choice);
+  assert.equal(mcpControl(app, 'install-register').disabled, false);
+  mcpControl(app, 'cancel').listeners.click();
+  assert.equal(mcpControl(app, 'dialog').open, false);
+  assert.equal(app.document.activeElement, app.elements['#btn-install-mcp']);
+  assert.equal(installRequests(app).length, 0);
+});
+
+test('MCP detection is cancelable and a stale response cannot overwrite the next opening', async () => {
+  const first = pending();
+  const second = pending();
+  let attempts = 0;
+  const app = setup({ invoke: () => (++attempts === 1 ? first.promise : second.promise) });
+  const initial = openMcp(app);
+  assert.equal(mcpControl(app, 'install-only').disabled, true);
+  mcpControl(app, 'cancel').listeners.click();
+  const reopened = openMcp(app);
+  second.resolve({ installed: false, clients: [detectedClaude] });
+  await reopened;
+  first.resolve({ installed: false, clients: [detectedCodex] });
+  await initial;
+  assert.ok(mcpRow(app, 'client-list', 'claude'));
+  assert.equal(mcpRow(app, 'client-list', 'codex'), undefined);
+});
+
+test('empty and failed detection allow install-only, and failed detection can be retried', async () => {
+  let inspections = 0;
+  const app = setup({ invoke: async name => {
+    if (name === 'install_mcp') return { path: installedPath, results: [] };
+    if (++inspections === 1) throw 'Could not read the configuration directory';
+    return { installed: false, clients: [] };
+  } });
+  await openMcp(app);
+  assert.match(mcpControl(app, 'detection-message').textContent, /无法检测客户端/);
+  assert.equal(mcpControl(app, 'detect-again').hidden, false);
+  assert.equal(mcpControl(app, 'install-only').disabled, false);
+  await mcpControl(app, 'detect-again').listeners.click();
+  assert.equal(mcpControl(app, 'detect-again').hidden, true);
+  assert.match(mcpControl(app, 'detection-message').textContent, /未检测到支持/);
+  await mcpControl(app, 'install-only').listeners.click();
+  assert.deepEqual(installRequests(app), [{ clients: [], replace: [] }]);
+  assert.equal(mcpControl(app, 'path').textContent, installedPath);
+  assert.match(mcpControl(app, 'description').textContent, /稍后/);
+  assert.equal(mcpControl(app, 'result-list').hidden, true);
+});
+
+test('selected conflicts need their own replacement confirmations and retain focus and selection across language changes', async () => {
+  const detail = 'Existing command: /previous/<command>';
+  const conflict = client => ({ ...client, status: 'conflict', detail });
+  const app = setup({ invoke: async name => name === 'inspect_mcp_installation'
+    ? { installed: false, clients: [conflict(detectedCodex), conflict(detectedClaude)] }
+    : { path: installedPath, results: [{ id: 'codex', status: 'registered' }, { id: 'claude', status: 'already_registered' }] }
+  });
+  await openMcp(app);
+  const codex = mcpRow(app, 'client-list', 'codex');
+  const claude = mcpRow(app, 'client-list', 'claude');
+  const [chooseCodex, replaceCodex] = codex.querySelectorAll("input[type='checkbox']");
+  const [chooseClaude, replaceClaude] = claude.querySelectorAll("input[type='checkbox']");
+  assert.equal(codex.querySelector('.mcp-replace').hidden, true);
+  assert.equal(codex.querySelector('.mcp-client-detail').textContent, detail);
+  check(chooseCodex);
+  check(chooseClaude);
+  assert.equal(codex.querySelector('.mcp-replace').hidden, false);
+  check(replaceCodex);
+  replaceCodex.focus();
+  app.run('toggleLang()');
+  assert.equal(mcpControl(app, 'title').textContent, 'Install MCP');
+  assert.equal(codex.querySelector('.mcp-client-status').textContent, 'Registration conflict');
+  assert.equal(chooseCodex.checked, true);
+  assert.equal(replaceCodex.checked, true);
+  assert.equal(app.document.activeElement, replaceCodex);
+  assert.equal(mcpControl(app, 'install-register').disabled, true);
+  check(chooseCodex, false);
+  assert.equal(replaceCodex.checked, false);
+  check(chooseCodex);
+  check(replaceClaude);
+  assert.equal(mcpControl(app, 'install-register').disabled, true);
+  check(replaceCodex);
+  await mcpControl(app, 'install-register').listeners.click();
+  assert.deepEqual(installRequests(app), [
+    { clients: ['codex', 'claude'], replace: ['codex', 'claude'] }
+  ]);
+  assert.equal(mcpRow(app, 'result-list', 'claude').querySelector('.mcp-client-status').textContent, 'Already registered');
+});
+
+test('MCP install blocks reentry and dismissal; command errors preserve the chosen clients', async () => {
+  const operation = pending();
+  const app = setup({ invoke: name => name === 'inspect_mcp_installation'
+    ? { installed: false, clients: [detectedCodex] }
+    : operation.promise
+  });
+  await openMcp(app);
+  const [choice] = mcpRow(app, 'client-list', 'codex').querySelectorAll("input[type='checkbox']");
+  check(choice);
+  const installation = mcpControl(app, 'install-register').listeners.click();
+  mcpControl(app, 'install-register').listeners.click();
+  mcpControl(app, 'install-only').listeners.click();
+  mcpControl(app, 'cancel').listeners.click();
+  mcpControl(app, 'close').listeners.click();
+  let escaped = false;
+  mcpControl(app, 'dialog').listeners.cancel({ preventDefault() { escaped = true; } });
+  assert.equal(escaped, true);
+  assert.equal(mcpControl(app, 'dialog').open, true);
+  assert.equal(choice.disabled, true);
+  assert.match(mcpControl(app, 'install-feedback').textContent, /正在安装/);
+  assert.deepEqual(installRequests(app), [{ clients: ['codex'], replace: [] }]);
+  operation.reject(new Error('Packaged executable missing'));
+  await installation;
+  assert.equal(mcpControl(app, 'result').hidden, true);
+  assert.equal(choice.checked, true);
+  assert.equal(choice.disabled, false);
+  assert.equal(mcpControl(app, 'install-register').disabled, false);
+  assert.match(mcpControl(app, 'install-error').textContent, /Packaged executable missing/);
+  assert.equal(mcpControl(app, 'cancel').disabled, false);
+});
+
+test('MCP retries only failed registrations, confirms new conflicts, and keeps successful results', async () => {
+  const clients = [detectedCodex, detectedClaude, { id: 'gemini', name: 'Gemini CLI', status: 'available' }];
+  const written = [];
+  const app = setup({
+    writeClipboard: async path => { written.push(path); },
+    invoke: async (name, args) => {
+      if (name === 'inspect_mcp_installation') return { installed: false, clients };
+      const request = args.request;
+      const results = Array.from(request.clients, id => {
+        if (request.clients.length === 3 && id === 'claude') return { id, status: 'error', detail: 'Permission denied' };
+        if (id === 'gemini' && !request.replace.includes(id)) return { id, status: 'conflict', detail: '/old/mcp' };
+        return { id, status: 'registered' };
+      });
+      return { path: installedPath, results };
+    }
+  });
+  await openMcp(app);
+  for (const client of clients) check(mcpRow(app, 'client-list', client.id).querySelector('input'));
+  await mcpControl(app, 'install-register').listeners.click();
+  assert.match(mcpControl(app, 'description').textContent, /仍有客户端/);
+  assert.equal(mcpRow(app, 'result-list', 'claude').querySelector('.mcp-client-detail').textContent, 'Permission denied');
+  assert.equal(mcpRow(app, 'result-list', 'codex').querySelector('.mcp-client-status').textContent, '已注册');
+  await mcpControl(app, 'retry').listeners.click();
+  assert.equal(mcpControl(app, 'retry').disabled, true);
+  check(mcpRow(app, 'result-list', 'gemini').querySelector('input'));
+  await mcpControl(app, 'retry').listeners.click();
+  assert.deepEqual(installRequests(app), [
+    { clients: ['codex', 'claude', 'gemini'], replace: [] },
+    { clients: ['claude'], replace: [] },
+    { clients: ['gemini'], replace: ['gemini'] }
+  ]);
+  assert.equal(mcpControl(app, 'retry').hidden, true);
+  assert.equal(mcpControl(app, 'result-list').children.length, 3);
+  assert.match(mcpControl(app, 'description').textContent, /已完成注册/);
+  await mcpControl(app, 'copy-path').listeners.click();
+  assert.deepEqual(written, [installedPath]);
+  assert.equal(mcpControl(app, 'copy-feedback').textContent, '已复制路径');
+});
+
+test('MCP copy can copy a selected path when the clipboard interface is unavailable', async () => {
+  const attempts = [];
+  const app = setup({
+    invoke: async name => name === 'inspect_mcp_installation'
+      ? { installed: false, clients: [] }
+      : { path: installedPath, results: [] },
+    execCopy: (command, path) => { attempts.push([command, path]); return true; }
+  });
+  await openMcp(app);
+  await mcpControl(app, 'install-only').listeners.click();
+  await mcpControl(app, 'copy-path').listeners.click();
+  assert.deepEqual(attempts, [['copy', installedPath]]);
+  assert.equal(mcpControl(app, 'copy-feedback').textContent, '已复制路径');
 });

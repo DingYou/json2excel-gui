@@ -573,7 +573,7 @@ button {
   border: 1px solid var(--error-border);
 }
 
-/* --- 控制按钮（主题、多语言） --- */
+/* --- 控制按钮（安装 MCP、语言与主题） --- */
 .top-controls {
   position: absolute;
   top: 12px;
@@ -605,6 +605,25 @@ button {
   border-radius: 18px;
   padding: 0 10px;
   gap: 4px;
+}
+
+#btn-install-mcp {
+  padding: 0 11px;
+  border-radius: 18px;
+  gap: 5px;
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#btn-install-mcp svg {
+  width: 16px;
+  height: 16px;
+}
+
+#btn-install-mcp::after {
+  content: none;
 }
 
 .lang-text {
@@ -673,6 +692,334 @@ button {
 .control-btn:hover::after {
   opacity: 1;
   transform: translateY(0);
+}
+
+#btn-install-mcp:focus-visible,
+.mcp-dialog :is(button, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#btn-install-mcp:disabled,
+.mcp-dialog :is(button, input):disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* --- MCP 安装弹窗 --- */
+.mcp-dialog {
+  --mcp-surface: #24223e;
+  --mcp-primary: #594cdc;
+  --mcp-primary-hover: #4e42c7;
+  --mcp-success: var(--success);
+  --mcp-error: var(--error);
+  color-scheme: dark;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(500px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid var(--btn-secondary-border);
+  border-radius: 16px;
+  background: var(--mcp-surface);
+  color: var(--text-primary);
+  box-shadow: 0 20px 65px var(--card-shadow);
+}
+
+[data-theme="light"] .mcp-dialog {
+  --mcp-surface: #f8f9fd;
+  --mcp-success: #137537;
+  --mcp-error: #b42318;
+  color-scheme: light;
+}
+
+.mcp-dialog::backdrop {
+  background: rgba(9, 8, 22, 0.53);
+  backdrop-filter: blur(3px);
+}
+
+[data-theme="light"] .mcp-dialog::backdrop {
+  background: rgba(30, 34, 55, 0.28);
+}
+
+.mcp-header,
+.mcp-client-summary,
+.mcp-replace {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mcp-header {
+  gap: 12px;
+}
+
+.mcp-icon,
+.mcp-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.mcp-icon {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--accent-glow);
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--accent-glow);
+}
+
+.mcp-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.mcp-dialog h2 {
+  font-size: 1.24rem;
+  line-height: 1.4;
+  font-weight: 700;
+}
+
+#mcp-description {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.mcp-close,
+.mcp-close-action {
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.mcp-close {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+}
+
+.mcp-close svg {
+  width: 17px;
+  height: 17px;
+}
+
+.mcp-close-action {
+  padding: 9px 10px;
+  font-size: 0.88rem;
+}
+
+.mcp-close:hover:not(:disabled),
+.mcp-close-action:hover:not(:disabled) {
+  background: var(--btn-secondary-bg);
+  color: var(--text-primary);
+}
+
+.mcp-body {
+  margin-top: 19px;
+}
+
+.mcp-dialog fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+.mcp-dialog legend,
+.mcp-program-heading p {
+  font-size: 0.83rem;
+  font-weight: 650;
+}
+
+.mcp-dialog legend {
+  margin-bottom: 7px;
+}
+
+.mcp-rows {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+}
+
+.mcp-client {
+  border: 1px solid var(--field-option-border);
+  border-radius: var(--radius-sm);
+  background: var(--field-option-bg);
+}
+
+.mcp-client:has(input:checked) {
+  border-color: var(--accent-glow);
+  background: var(--field-option-hover-bg);
+}
+
+.mcp-client-summary {
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 0.89rem;
+}
+
+label.mcp-client-summary,
+.mcp-replace,
+.mcp-client input {
+  cursor: pointer;
+}
+
+.mcp-client input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.mcp-client-status {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: 0.77rem;
+  text-align: right;
+}
+
+.mcp-status-registered,
+.mcp-status-already_registered {
+  color: var(--mcp-success);
+}
+
+.mcp-status-conflict,
+.mcp-status-error {
+  color: var(--mcp-error);
+}
+
+.mcp-replace,
+.mcp-client-detail {
+  padding: 0 12px 9px;
+  font-size: 0.79rem;
+  overflow-wrap: anywhere;
+}
+
+.mcp-client-detail,
+.mcp-message {
+  color: var(--text-secondary);
+}
+
+.mcp-replace input {
+  margin-top: 2px;
+}
+
+.mcp-message {
+  font-size: 0.81rem;
+  overflow-wrap: anywhere;
+}
+
+.mcp-message.mcp-error {
+  color: var(--mcp-error);
+}
+
+#mcp-install-feedback,
+#mcp-install-error,
+.mcp-results {
+  margin-top: 11px;
+}
+
+.mcp-program {
+  padding: 10px 12px;
+  border: 1px solid var(--success-border);
+  border-radius: var(--radius-sm);
+  background: var(--success-bg);
+}
+
+.mcp-program-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-inline-action {
+  padding: 5px 9px;
+  font-size: 0.78rem;
+}
+
+#mcp-detect-again {
+  margin-top: 8px;
+}
+
+.mcp-program code {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font: 0.8rem/1.45 ui-monospace, "SF Mono", monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#mcp-copy-feedback {
+  margin-top: 6px;
+}
+
+.mcp-footer,
+.mcp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-footer {
+  margin-top: 19px;
+  padding-top: 15px;
+  justify-content: space-between;
+  border-top: 1px solid var(--btn-secondary-border);
+}
+
+.mcp-actions {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.mcp-actions .btn-primary {
+  width: auto;
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--mcp-primary);
+  box-shadow: none;
+  font-size: 0.88rem;
+  letter-spacing: 0;
+}
+
+.mcp-actions .btn-primary:hover:not(:disabled) {
+  background: var(--mcp-primary-hover);
+  box-shadow: none;
+}
+
+#mcp-retry:not([hidden]) + #mcp-done {
+  color: var(--text-primary);
+  background: var(--btn-secondary-bg);
+  border: 1px solid var(--btn-secondary-border);
+}
+
+#mcp-retry:not([hidden]) + #mcp-done:hover:not(:disabled) {
+  background: var(--btn-secondary-hover-bg);
+}
+
+.mcp-dialog [hidden] {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .card {
+    min-width: 0;
+    padding: 16px 18px 24px;
+  }
+
+  .top-controls {
+    position: relative;
+    inset: auto;
+    justify-content: flex-end;
+    margin-bottom: 18px;
+  }
 }
 
 /* --- 液化流动背景 (Liquid Glass Background) --- */

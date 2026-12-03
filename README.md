@@ -216,6 +216,31 @@ Rust 回归测试通过 XLSX 回读检查多 Sheet、并集列、矩阵、Unicod
 └── package.json       # 项目元数据与 JS 测试/npm 开发脚本
 ```
 
+## 安装和使用本地 MCP
+
+在桌面应用中点击语言按钮左侧的「安装 MCP」。应用会从安装包中把 `json2excel-mcp` 复制到稳定的用户应用数据目录。它支持离线安装，可只安装程序，也可同时勾选已检测到的 Codex、Claude Code、Google Antigravity 和 Gemini CLI，为其登记用户级 `json2excel` 服务。已有同名服务使用其他路径时，先确认是否替换；注册失败时可只重试相应客户端。
+
+安装结果可复制 `json2excel-mcp` 的绝对路径。客户端的 MCP 列表或配置中可以核对 `json2excel` 对应的路径。关闭桌面应用后，客户端仍可通过登记的路径启动服务。
+
+| MCP 工具 | 参数与返回值 |
+| --- | --- |
+| `inspect_json` | `input_path` 是本地 JSON 文件的绝对路径，或用 `json_text` 提供原始 JSON 字符串，两者恰选一项。返回 `candidates`，每项包含 `path`、`count`（数据行数）和 `is_matrix`。 |
+| `json_to_excel` | 同样提供一个 JSON 输入，再提供绝对 `output_path`，父目录须存在且文件名以 `.xlsx` 结尾。只有一个候选时可以省略 `selected_paths`。有多个候选时，服务返回候选列表，请从中选一个或多个路径后重试。`overwrite` 默认为 `false`，确认覆盖后才传 `true`。成功返回实际的 `output_path`。 |
+
+本地开发时先生成同目录的 MCP 程序，再启动桌面开发模式。两条命令使用相同的 Cargo 目标架构和 `CARGO_TARGET_DIR`。
+
+```bash
+cargo build --locked --manifest-path src-tauri/Cargo.toml --bin json2excel-mcp
+npm run tauri dev
+```
+
+可以对已安装的绝对路径做 stdio 验证。第二个参数使用本机对应的 `arm64` 或 `x64`。
+
+```bash
+node scripts/verify-mcp-binary.cjs '/absolute/path/to/json2excel-mcp' arm64
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test mcp_stdio
+```
+
 ## 📄 开源协议
 
 本项目基于 [MIT](LICENSE) 协议开源。

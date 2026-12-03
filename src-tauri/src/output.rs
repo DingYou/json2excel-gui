@@ -8,15 +8,6 @@ use std::time::SystemTime;
 
 const SOURCE_TOO_LARGE: &str = "JSON 文件超过 2 GiB 限制";
 
-pub fn expand_tilde(path: &str) -> PathBuf {
-    if (path == "~" || path.starts_with("~/") || path.starts_with("~\\"))
-        && let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-    {
-        return Path::new(&home).join(path.get(2..).unwrap_or(""));
-    }
-    PathBuf::from(path)
-}
-
 pub fn read_source(path: &Path) -> Result<(String, Handle), String> {
     let file = File::open(path).map_err(|e| format!("读取文件失败: {e}"))?;
     let size = file
@@ -110,14 +101,14 @@ fn destination(output: &Path) -> Result<PathBuf, String> {
 }
 
 /// Stages a complete workbook in the same directory before asking to replace or publishing.
-/// Confirmation is owned by the backend; invoke callers cannot bypass it with a boolean flag.
+/// Returns the published path. The caller supplies the replacement policy.
 pub fn export(
     content: &str,
     output: &Path,
     selected: &[String],
     source: Option<&Handle>,
     confirm_replace: impl FnOnce(&Path) -> bool,
-) -> Result<String, String> {
+) -> Result<PathBuf, String> {
     let output = destination(output)?;
     let before = snapshot(&output, source)?;
     let mut workbook = export::workbook(content, selected)?;
@@ -157,7 +148,7 @@ pub fn export(
         }
         _ => return Err("输出文件在转换期间发生变化，未覆盖；请重新转换并确认".into()),
     }
-    Ok("转换成功！".into())
+    Ok(output)
 }
 
 #[cfg(test)]

@@ -29,7 +29,10 @@ identifier|CFBundleIdentifier) printf 'you.ding.json2excel\\n';;
 target_directory) cat >/dev/null; printf '%s\\n' "$TEST_CACHE";;
 *) exit 1;;
 esac\n`);
-  write('lipo', 'printf "%s\\n" "${TEST_ARCH:-arm64}"\n');
+  write('lipo', `case "$2" in
+*/json2excel-mcp) printf '%s\\n' "\${TEST_MCP_ARCH:-\${TEST_ARCH:-arm64}}";;
+*) printf '%s\\n' "\${TEST_ARCH:-arm64}";;
+esac\n`);
   write('codesign', `if [ "$1" = --verify ]; then
   printf 'verify|%s\\n' "$*" >> "$TEST_LOG"
   test "\${TEST_BAD_SIGNATURE:-0}" = 0
@@ -47,8 +50,13 @@ case "$1" in
     test -z "\${APPLE_ID+x}" && test -z "\${APPLE_CERTIFICATE+x}" && test -z "\${APPLE_API_KEY+x}"
     printf 'cache|%s\\n' "\${CARGO_TARGET_DIR:-}" >> "$TEST_LOG"
     printf 'identity|%s\\n' "$APPLE_SIGNING_IDENTITY" >> "$TEST_LOG"
-    mkdir -p "$TEST_CACHE/\${TEST_TARGET:-aarch64-apple-darwin}/release/bundle/macos/json2excel-gui.app/Contents/MacOS"
-    printf '{}' > "$TEST_CACHE/\${TEST_TARGET:-aarch64-apple-darwin}/release/bundle/macos/json2excel-gui.app/Contents/Info.plist"
+    bundle="$TEST_CACHE/\${TEST_TARGET:-aarch64-apple-darwin}/release/bundle/macos/json2excel-gui.app/Contents"
+    mkdir -p "$bundle/MacOS"
+    printf '{}' > "$bundle/Info.plist"
+    if [ "\${TEST_NO_MCP:-0}" = 0 ]; then
+      touch "$bundle/MacOS/json2excel-mcp"
+      chmod +x "$bundle/MacOS/json2excel-mcp"
+    fi
   fi;;
  metadata) printf '{"target_directory":"fixture"}\\n';;
  *) exit 1;;
@@ -117,4 +125,14 @@ test('architecture, version and signature mismatches reject a stale/unusable bun
     assert.notEqual(result.status, 0); assert.match(result.stderr, message);
     assert.equal(result.stdout, '');
   }
+});
+
+test('macOS build rejects a missing or wrong-architecture MCP binary', posix, t => {
+  const f = fixture(t);
+  const missing = f.run([], { TEST_NO_MCP: '1' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /缺少可执行的 json2excel-mcp/);
+  const wrongArch = f.run([], { TEST_MCP_ARCH: 'x86_64' });
+  assert.notEqual(wrongArch.status, 0);
+  assert.match(wrongArch.stderr, /MCP 架构/);
 });

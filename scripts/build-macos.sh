@@ -69,6 +69,9 @@ env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
 [[ -d "$APP" ]] || fail "未找到预期 .app：${APP}（请检查额外平台配置是否更改了 productName）。"
 EXECUTABLE=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")
 [[ $(lipo -archs "$APP/Contents/MacOS/$EXECUTABLE") == "$ARCH" ]] || fail '产物架构与请求目标不一致。'
+MCP="$APP/Contents/MacOS/json2excel-mcp"
+[[ -f "$MCP" && -x "$MCP" && ! -L "$MCP" ]] || fail '应用缺少可执行的 json2excel-mcp。'
+[[ $(lipo -archs "$MCP") == "$ARCH" ]] || fail 'MCP 架构与请求目标不一致。'
 [[ $(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist") == "$VERSION" ]] || fail '产物版本与配置不一致。'
 [[ $(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist") == "$IDENTIFIER" ]] || fail '产物标识与配置不一致。'
 codesign --verify --deep --strict --verbose=2 "$APP"

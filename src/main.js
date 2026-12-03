@@ -1,5 +1,7 @@
 // JSON to Excel 原生 Rust 版 - 前端逻辑
 
+import { createMcpInstaller } from "./mcp-install.js";
+
 const { invoke } = window.__TAURI__.core;
 const { open, save } = window.__TAURI__.dialog;
 
@@ -7,6 +9,7 @@ const { open, save } = window.__TAURI__.dialog;
 
 const LANG_KEY = "json2excel-lang";
 let currentLang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "zh";
+let mcpInstaller;
 
 const i18nData = {
   zh: {
@@ -130,6 +133,7 @@ function updateDOMTranslations() {
     if (field) el.textContent = fieldMetaText(field);
   });
 
+  mcpInstaller.render();
   updateConvertButton();
 }
 
@@ -529,7 +533,7 @@ function setLoading(loading, text = t("converting")) {
   btnLoading.style.display = busy ? "flex" : "none";
   btnLoading.querySelector("span").textContent = text;
   // Freeze inputs and actions while a request, parse, confirmation, or export is pending.
-  document.querySelectorAll("input, textarea, button").forEach(el => { el.disabled = busy; });
+  document.querySelectorAll(".container input, .container textarea, .container button").forEach(el => { el.disabled = busy; });
   updateConvertButton();
 }
 
@@ -682,6 +686,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   // 初始化 DOM 翻译
+  mcpInstaller = createMcpInstaller({ invoke, getLanguage: () => currentLang });
   updateDOMTranslations();
 });
 
